@@ -1,16 +1,74 @@
 version: '3.8'
 
 services:
-  postgres:
-    image: postgres:15-alpine
+  localstack:
+    image: localstack/localstack:latest
+    ports:
+      - "4566:4566"
     environment:
-      POSTGRES_DB: tradingai
-      POSTGRES_USER: tradingai
-      POSTGRES_PASSWORD: tradingai123
+      - SERVICES=bedrock-runtime,s3,secretsmanager
+      - DEBUG=1
+      - DOCKER_HOST=unix:///var/run/docker.sock
+    volumes:
+      - "/var/run/docker.sock:/var/run/docker.sock"
+      - "./localstack-data:/var/lib/localstack"
+
+  timescaledb:
+    image: timescale/timescaledb:latest-pg15
+    environment:
+      POSTGRES_DB: trading_system
+      POSTGRES_USER: trader
+      POSTGRES_PASSWORD: trading123
     ports:
       - "5432:5432"
+    volumes:
+      - timescale_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
 
   redis:
     image: redis:7-alpine
     ports:
       - "6379:6379"
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+
+  strategy-engine:
+    build: ./strategy-engine
+    environment:
+      - DATABASE_URL=postgresql://trader:trading123@timescaledb:5432/trading_system
+      - REDIS_URL=redis://redis:6379
+      - AWS_ENDPOINT_URL=http://localstack:4566
+      - AWS_REGION=us-east-1
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+      - BEDROCK_MODEL_ID=anthropic.claude-3-sonnet-20240229-v1:0
+      - USE_MOCK_BEDROCK=true
+    depends_on:
+      - timescaledb
+      - redis
+      - localstack
+
+  api:
+    build: ./api
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql://trader:trading123@timescaledb:5432/trading_system
+      - REDIS_URL=redis://redis:6379
+    depends_on:
+      - timescaledb
+      - redis
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "3000:3000"
+    environment:
+      - REACT_APP_API_URL=http://localhost:8000
+    depends_on:
+      - api
+
+volumes:
+  timescale_data:
+  redis_data:

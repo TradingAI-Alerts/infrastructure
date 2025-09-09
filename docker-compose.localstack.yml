@@ -1,0 +1,128 @@
+# Hybrid LocalStack + Real Bedrock + Real Market Data
+version: '3.8'
+
+services:
+  # LocalStack for local AWS services
+  localstack:
+    image: localstack/localstack:latest
+    ports:
+      - "4566:4566"  # LocalStack gateway
+      - "4510-4559:4510-4559"  # External services port range
+    environment:
+      - SERVICES=s3,sqs,sns,lambda,dynamodb,secretsmanager,iam
+      - DEBUG=1
+      - DATA_DIR=/tmp/localstack/data
+      - DOCKER_HOST=unix:///var/run/docker.sock
+      - LOCALSTACK_API_KEY=${LOCALSTACK_API_KEY:-}
+    volumes:
+      - "/var/run/docker.sock:/var/run/docker.sock"
+      - "./localstack-data:/tmp/localstack/data"
+      - "./aws-scripts:/etc/localstack/init/ready.d"
+    networks:
+      - trading-network
+
+  # TimescaleDB for time-series data
+  timescaledb:
+    image: timescale/timescaledb:latest-pg15
+    environment:
+      POSTGRES_DB: trading_system
+      POSTGRES_USER: trader
+      POSTGRES_PASSWORD: trading123
+    ports:
+      - "5432:5432"
+    volumes:
+      - timescale_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - trading-network
+
+  # Redis for caching and streams
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    networks:
+      - trading-network
+
+  # Strategy Engine with hybrid configuration
+  strategy-engine:
+    build: ./strategy-engine
+    env_file:
+      - .env.hybrid
+    environment:
+      - DATABASE_URL=postgresql://trader:trading123@timescaledb:5432/trading_system
+      - REDIS_URL=redis://redis:6379
+      - USE_MOCK_BEDROCK=false
+      - USE_REAL_MARKET_DATA=true
+      - USE_LOCALSTACK=true
+      - LOCALSTACK_ENDPOINT=http://localstack:4566
+      - AWS_ENDPOINT_URL=http://localstack:4566
+      - PYTHONUNBUFFERED=1
+    depends_on:
+      - timescaledb
+      - redis
+      - localstack
+    volumes:
+      - ./strategy-engine:/app
+      - ~/.aws:/root/.aws:ro  # Real AWS credentials for Bedrock
+    networks:
+      - trading-network
+    restart: unless-stopped
+
+  # API Server
+  api:
+    build: ./api
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env.hybrid
+    environment:
+      - DATABASE_URL=postgresql://trader:trading123@timescaledb:5432/trading_system
+      - REDIS_URL=redis://redis:6379
+      - LOCALSTACK_ENDPOINT=http://localstack:4566
+    depends_on:
+      - timescaledb
+      - redis
+      - localstack
+    networks:
+      - trading-network
+    restart: unless-stopped
+
+  # Frontend
+  frontend:
+    build: ./frontend
+    ports:
+      - "3000:3000"
+    environment:
+      - REACT_APP_API_URL=http://localhost:8000
+      - REACT_APP_WS_URL=ws://localhost:8000/ws
+    depends_on:
+      - api
+    networks:
+      - trading-network
+
+  # Grafana for monitoring
+  grafana:
+    image: grafana/grafana:latest
+    ports:
+      - "3001:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin123
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana:/etc/grafana/provisioning
+    networks:
+      - trading-network
+    restart: unless-stopped
+
+volumes:
+  timescale_data:
+  redis_data:
+  grafana_data:
+
+networks:
+  trading-network:
+    driver: bridge

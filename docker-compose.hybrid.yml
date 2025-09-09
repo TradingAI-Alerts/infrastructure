@@ -1,0 +1,88 @@
+# Hybrid deployment: Local infrastructure + Real AI + Real market data
+version: '3.8'
+
+services:
+  timescaledb:
+    image: timescale/timescaledb:latest-pg15
+    environment:
+      POSTGRES_DB: trading_system
+      POSTGRES_USER: trader
+      POSTGRES_PASSWORD: trading123
+    ports:
+      - "5432:5432"
+    volumes:
+      - timescale_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+
+  strategy-engine:
+    build: ./strategy-engine
+    env_file:
+      - .env.local
+    environment:
+      - DATABASE_URL=postgresql://trader:trading123@timescaledb:5432/trading_system
+      - REDIS_URL=redis://redis:6379
+      - USE_MOCK_BEDROCK=false
+      - USE_REAL_MARKET_DATA=true
+      - PYTHONUNBUFFERED=1
+    depends_on:
+      - timescaledb
+      - redis
+    volumes:
+      - ./strategy-engine:/app
+      - ~/.aws:/root/.aws:ro  # Mount AWS credentials
+    restart: unless-stopped
+
+  api:
+    build: ./api
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env.local
+    environment:
+      - DATABASE_URL=postgresql://trader:trading123@timescaledb:5432/trading_system
+      - REDIS_URL=redis://redis:6379
+    depends_on:
+      - timescaledb
+      - redis
+    restart: unless-stopped
+
+  # Optional: Grafana for monitoring
+  grafana:
+    image: grafana/grafana:latest
+    ports:
+      - "3001:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin123
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana:/etc/grafana/provisioning
+    restart: unless-stopped
+
+  # Optional: Prometheus for metrics
+  prometheus:
+    image: prom/prometheus:latest
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+    restart: unless-stopped
+
+volumes:
+  timescale_data:
+  redis_data:
+  grafana_data:
+  prometheus_data:
